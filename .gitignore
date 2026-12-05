@@ -16,3 +16,5 @@ data/kitti/image_03/
 outputs/*.csv
 outputs/*.mp4
 outputs/*.yaml
+data/kitti/image_00/
+data/kitti/images/
