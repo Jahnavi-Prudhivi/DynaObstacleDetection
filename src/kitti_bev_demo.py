@@ -27,9 +27,14 @@ Fixes in this version:
         should be (in metres, using its BEV velocity) inherits the old ID
 
 Keys: w = toggle warped road, space = pause, q = quit
+(quitting early leaves tracks_bev.csv cut short: rerun to the end before the later steps)
+
+Input source: KITTI by default; DOD_SOURCE=nexar/<id> runs a Nexar dashcam clip (see sources.py).
+DOD_HEADLESS=1 skips the preview window (run_pipeline.py sets both).
 """
 
 import csv
+import os
 from collections import defaultdict, deque
 from pathlib import Path
 
@@ -39,19 +44,17 @@ import ultralytics
 import yaml
 from ultralytics import YOLO
 
-from bev import GroundPlaneBEV, camera_pitch_from_calib, load_p2, load_pitch
+from bev import OBJECT_SIZE_M, GroundPlaneBEV, load_pitch
+from sources import get_source
 
-# ---------------- paths ----------------
-ROOT = Path(__file__).resolve().parent.parent
-KITTI = ROOT / "data" / "kitti"
-IMAGE_DIR = KITTI / "image_00" / "data"                                  # <drive>_sync/image_02/data
-CALIB_FILE = KITTI / "2011_09_26 3" / "calib_cam_to_cam.txt"
-OXTS_DIR = KITTI / "oxts"                                     # <drive>_sync/oxts (optional)
-OUT = ROOT / "outputs"
-OUT.mkdir(exist_ok=True)
+# ---------------- input source ----------------
+SOURCE = get_source()          # KITTI drive (frames 100-296) or a Nexar clip, see sources.py
+OUT = SOURCE.out_dir
+OUT.mkdir(parents=True, exist_ok=True)
+HEADLESS = os.environ.get("DOD_HEADLESS") == "1"
+HERE = Path(__file__).resolve().parent
 
 # ---------------- config ----------------
-START_FRAME = 100              # skip the first frames (nothing happens before ~200)
 DELAY_MS = 1                   # wait between frames in the window; 1 = as fast as possible
 MODEL = "yolo11m.pt"           # 's' misses small distant cars; use "yolo11s.pt" if too slow
 CLASSES = [0, 1, 2, 3, 5, 7]   # person, bicycle, car, motorcycle, bus, truck
@@ -92,25 +95,24 @@ def make_tracker_yaml(overrides, path):
 
 
 # ---------------- setup ----------------
-model = YOLO(MODEL)
+model = YOLO(str(HERE / MODEL) if (HERE / MODEL).exists() else MODEL)
 tracker_cfg = make_tracker_yaml(TRACKER, OUT / "bytetrack_kitti.yaml")
-static_pitch = camera_pitch_from_calib(CALIB_FILE.parent) if USE_CALIB_PITCH else 0.0
-print(f"Camera tilt used: {np.degrees(static_pitch):+.2f} deg (+ = down)")
-bev = GroundPlaneBEV(load_p2(CALIB_FILE), static_pitch=static_pitch)
-images = sorted(IMAGE_DIR.glob("*.png"))
-if not images:
-    raise FileNotFoundError(f"No PNG images in {IMAGE_DIR}")
-if START_FRAME >= len(images):
-    raise ValueError(f"START_FRAME={START_FRAME} but the drive only has {len(images)} frames")
-pitch = load_pitch(OXTS_DIR, len(images))             # indexed by the real frame number
-H, W = cv2.imread(str(images[0])).shape[:2]
+static_pitch = SOURCE.static_pitch if USE_CALIB_PITCH else 0.0
+print(f"Source {SOURCE.name}: frames {SOURCE.start}-{SOURCE.end}, "
+      f"camera tilt used: {np.degrees(static_pitch):+.2f} deg (+ = down)")
+bev = GroundPlaneBEV(SOURCE.P, cam_height=SOURCE.camera_height, static_pitch=static_pitch)
+if SOURCE.oxts_dir is not None:
+    pitch = load_pitch(SOURCE.oxts_dir, SOURCE.end + 1)  # indexed by the real frame number
+else:
+    pitch = np.zeros(SOURCE.end + 1)
+W, H = SOURCE.size
 panel_w = int(bev.bev_w * H / bev.bev_h)
 
 video = cv2.VideoWriter(str(OUT / "kitti_bev.mp4"), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (W + panel_w, H))
 csv_file = open(OUT / "tracks_bev.csv", "w", newline="")
 writer = csv.writer(csv_file)
 writer.writerow(["frame", "track_id", "raw_track_id", "class", "raw_class", "conf", "x1", "y1", "x2", "y2",
-                 "raw_X", "raw_Z", "X", "Z"])
+                 "raw_X", "raw_Z", "X", "Z", "depth_src"])
 
 smoothed = {}                                         # track_id -> smoothed [X, Z]
 trails = defaultdict(lambda: deque(maxlen=TRAIL_LENGTH))
@@ -159,8 +161,7 @@ def stitch(raw_xz, name, k, busy):
 
 
 # ---------------- main loop ----------------
-for k in range(START_FRAME, len(images)):
-    frame = cv2.imread(str(images[k]))
+for k, frame in SOURCE.frames():
     res = model.track(frame, persist=True, tracker=tracker_cfg, classes=CLASSES,
                       conf=DET_CONF, imgsz=IMGSZ, verbose=False)[0]
     annotated, canvas = frame.copy(), bev.make_canvas(frame if show_road else None)
@@ -171,13 +172,20 @@ for k in range(START_FRAME, len(images)):
     if res.boxes.id is not None:
         for box, tid, cls_id, conf in zip(res.boxes.xyxy.cpu().numpy(), res.boxes.id.int().tolist(),
                                           res.boxes.cls.int().tolist(), res.boxes.conf.tolist()):
-            xz = None
-            if box[3] <= H - 3:                       # not cut off at the bottom
+            xz, src = None, ""
+            if box[3] <= SOURCE.bottom_row - 3:       # not cut off at the bottom (or by the hood)
                 g, ok = bev.image_to_ground([[(box[0] + box[2]) / 2, box[3]]], pitch[k])
                 if ok[0]:
-                    xz = g[0]
+                    xz, src = g[0], "ground"
+            elif box[0] > 3 and box[2] < W - 3:       # bottom hidden (very close): distance from box width,
+                votes = class_votes.get(alias.get(tid, tid))                      # so a car about to be hit
+                name = model.names[max(votes, key=votes.get) if votes else cls_id]  # keeps its track; voted
+                width_m = OBJECT_SIZE_M.get(name, (1.5, 3.0))[0]                  # class: a car/truck flip
+                g = bev.width_to_ground(box, width_m, pitch[k])                   # would jump Z by 40%
+                if g[1] > 0.5:
+                    xz, src = g, "width"
             raw_hits[tid] += 1
-            dets.append((tid, box, cls_id, conf, xz))
+            dets.append((tid, box, cls_id, conf, xz, src))
 
     # resolve displayed ids: known ids first, then try to re-link brand-new ones
     busy = set()
@@ -188,7 +196,7 @@ for k in range(START_FRAME, len(images)):
             busy.add(alias[tid])
         else:
             busy.add(tid)                             # a young id can't be re-linked to itself
-    for tid, box, cls_id, conf, xz in dets:
+    for tid, box, cls_id, conf, xz, src in dets:
         if tid in alias:
             continue
         did = stitch(xz, model.names[cls_id], k, busy) if xz is not None else None
@@ -199,7 +207,7 @@ for k in range(START_FRAME, len(images)):
             alias[tid] = tid                          # give up re-linking, keep its own id
         busy.add(alias.get(tid, tid))
 
-    for tid, box, cls_id, conf, xz in dets:
+    for tid, box, cls_id, conf, xz, src in dets:
         did = alias.get(tid, tid)
         x1, y1, x2, y2 = box
         hits[did] += 1
@@ -227,7 +235,7 @@ for k in range(START_FRAME, len(images)):
         X, Z = xz if xz is not None else (np.nan, np.nan)
         smooth_xz = [f"{v:.3f}" for v in new] if new is not None else ["", ""]
         writer.writerow([k, did, tid, name, model.names[cls_id], f"{conf:.3f}", *np.round(box, 1),
-                         f"{X:.3f}", f"{Z:.3f}", *smooth_xz])
+                         f"{X:.3f}", f"{Z:.3f}", *smooth_xz, src])
         if not draw:
             continue
 
@@ -241,6 +249,8 @@ for k in range(START_FRAME, len(images)):
     cv2.putText(annotated, f"Frame {k}", (20, 40), cv2.FONT_HERSHEY_SIMPLEX, 1, (255, 255, 255), 2)
     combined = np.hstack([annotated, cv2.resize(canvas, (panel_w, H), interpolation=cv2.INTER_AREA)])
     video.write(combined)
+    if HEADLESS:
+        continue
     cv2.imshow("KITTI BEV", combined)
     key = cv2.waitKey(DELAY_MS) & 0xFF
     if key == ord(" "):
@@ -252,5 +262,6 @@ for k in range(START_FRAME, len(images)):
 
 video.release()
 csv_file.close()
-cv2.destroyAllWindows()
+if not HEADLESS:
+    cv2.destroyAllWindows()
 print(f"Saved {OUT / 'kitti_bev.mp4'} and {OUT / 'tracks_bev.csv'}")

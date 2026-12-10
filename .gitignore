@@ -18,3 +18,17 @@ outputs/*.mp4
 outputs/*.yaml
 data/kitti/image_00/
 data/kitti/images/
+
+# per-clip pipeline outputs (regenerate with run_pipeline.py)
+outputs/nexar/*/
+
+# Nexar clips: download with tools/get_nexar.py
+data/nexar/videos/
+
+# generated outputs, reports and local files
+outputs/
+report/
+report.zip
+tools/npyolo/
+.idea/
+.DS_Store

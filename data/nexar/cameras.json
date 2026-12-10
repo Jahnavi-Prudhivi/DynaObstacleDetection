@@ -1,0 +1,46 @@
+{
+  "default": {
+    "hfov_deg": 95.0,
+    "camera_height": 1.3,
+    "_note": "assumed for all Nexar clips; per-clip horizon_row / hood_row from tools/calibrate_nexar.py (rows at 720 px image height)"
+  },
+  "00046": {
+    "horizon_row": 395.6,
+    "hood_row": 594.0,
+    "horizon_from_boxes": 44
+  },
+  "00068": {
+    "horizon_row": 458.0,
+    "hood_row": 606.0,
+    "horizon_from_boxes": 25
+  },
+  "00061": {
+    "horizon_row": 401.0,
+    "hood_row": 659.0,
+    "horizon_from_boxes": 45
+  },
+  "00042": {
+    "horizon_row": 483.7,
+    "hood_row": 650.0,
+    "horizon_from_boxes": 16,
+    "hood_manual": true
+  },
+  "01486": {
+    "horizon_row": 402.7,
+    "hood_row": 600.0,
+    "horizon_from_boxes": 45,
+    "hood_manual": true
+  },
+  "01205": {
+    "horizon_row": 201.3,
+    "hood_row": 375.0,
+    "horizon_from_boxes": 24,
+    "hood_manual": true
+  },
+  "01579": {
+    "horizon_row": 370.4,
+    "hood_row": 545.0,
+    "horizon_from_boxes": 45,
+    "hood_manual": true
+  }
+}

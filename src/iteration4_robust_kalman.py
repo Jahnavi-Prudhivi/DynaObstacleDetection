@@ -38,13 +38,16 @@ from pathlib import Path
 
 import numpy as np
 
+from sources import get_source
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent if HERE.name == 'src' else HERE
-OUT = ROOT / 'outputs'
+SOURCE = get_source()          # DOD_SOURCE: KITTI (default) or a Nexar clip, see sources.py
+OUT = SOURCE.out_dir           # trajectory_prediction.py and ttc_conflict.py use this too
 INPUT_CSV = OUT / 'tracks_bev.csv'
 OUTPUT_CSV = OUT / 'iteration4_robust_kalman.csv'
 METRICS_CSV = OUT / 'iteration4_metrics.csv'
-TIMESTAMPS = ROOT / 'data' / 'kitti' / 'image_00' / 'timestamps.txt'
+TIMESTAMPS = SOURCE.timestamps or OUT / 'no_timestamps'   # Nexar: frame / FPS
 PREVIOUS = {  # earlier iterations, for the matched-row comparison (optional)
     'iteration1': OUT / 'iteration1_constant_velocity.csv',
     'iteration2': OUT / 'iteration2_kalman.csv',

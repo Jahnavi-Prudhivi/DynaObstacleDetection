@@ -89,6 +89,7 @@ class GroundPlaneBEV:
         self.x_min, self.x_max = x_range
         self.z_min, self.z_max = z_range
         self.ppm = px_per_m
+        self.label_scale = 0.4  # font scale of map labels (grid distances, object IDs)
         self.bev_w = int((self.x_max - self.x_min) * px_per_m)
         self.bev_h = int((self.z_max - self.z_min) * px_per_m)
         self.fy, self.cy = self.P2[1, 1], self.P2[1, 2]
@@ -117,6 +118,24 @@ class GroundPlaneBEV:
         valid = (pts[:, 1] > self.horizon(pitch) + 3) & (xz[:, 1] > 0.5)
         return xz, valid
 
+    def width_to_ground(self, box, width_m, pitch=0.0):
+        """[X, Z] of an object from its box WIDTH (for boxes whose bottom is hidden).
+
+        Pinhole: depth along the optical axis = fx * width_m / box width; the box centre's
+        ray is then rotated into the level frame like the ground homography does.
+        Consistent with the flat-ground estimate when the horizon is right (see
+        tools/calibrate_nexar.py, which fits the horizon from exactly this relation).
+        """
+        x1, y1, x2, y2 = box
+        fx, fy, cx, cy = self.P2[0, 0], self.P2[1, 1], self.P2[0, 2], self.P2[1, 2]
+        zc = fx * width_m / max(x2 - x1, 1.0)
+        p_cam = np.array([((x1 + x2) / 2 - cx) / fx * zc, ((y1 + y2) / 2 - cy) / fy * zc, zc])
+        pitch = pitch + self.static_pitch
+        c, s = np.cos(pitch), np.sin(pitch)
+        R = np.array([[1, 0, 0], [0, c, -s], [0, s, c]])  # level frame -> pitched camera
+        p_level = R.T @ p_cam
+        return np.array([p_level[0], p_level[2]])
+
     def ground_to_bev(self, xz):
         xz = np.asarray(xz, float).reshape(-1, 2)
         return np.stack([(xz[:, 0] - self.x_min) * self.ppm, (self.z_max - xz[:, 1]) * self.ppm], axis=1)
@@ -136,7 +155,8 @@ class GroundPlaneBEV:
         for z in range(10, int(self.z_max) + 1, 10):
             r = int((self.z_max - z) * self.ppm)
             cv2.line(canvas, (0, r), (self.bev_w, r), (90, 90, 90), 1)
-            cv2.putText(canvas, f"{z} m", (4, r - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1, cv2.LINE_AA)
+            cv2.putText(canvas, f"{z} m", (4, r - 4), cv2.FONT_HERSHEY_SIMPLEX, self.label_scale, (200, 200, 200), 1,
+                        cv2.LINE_AA)
         for x in range(int(self.x_min), int(self.x_max) + 1, 5):
             c = int((x - self.x_min) * self.ppm)
             cv2.line(canvas, (c, 0), (c, self.bev_h), (140, 140, 140) if x == 0 else (90, 90, 90), 1)
@@ -167,5 +187,7 @@ class GroundPlaneBEV:
         cv2.polylines(canvas, [fp], True, color, 2, cv2.LINE_AA)
         label = f"{track_id} {foot[1]:.0f}m"
         org = (int(fp[:, 0].max()) + 4, int(fp[:, 1].mean()) + 4)
-        cv2.putText(canvas, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 3, cv2.LINE_AA)
-        cv2.putText(canvas, label, org, cv2.FONT_HERSHEY_SIMPLEX, 0.4, color, 1, cv2.LINE_AA)
+        for dx, dy in ((-1, -1), (1, -1), (-1, 1), (1, 1)):   # dark outline
+            cv2.putText(canvas, label, (org[0] + dx, org[1] + dy), cv2.FONT_HERSHEY_SIMPLEX, self.label_scale,
+                        (0, 0, 0), 1, cv2.LINE_AA)
+        cv2.putText(canvas, label, org, cv2.FONT_HERSHEY_SIMPLEX, self.label_scale, color, 1, cv2.LINE_AA)
